@@ -19,14 +19,21 @@ struct Argument {
     std::size_t offset;
 };
 
-std::vector<Argument> classify_arguments(const std::vector<Type>& types, std::size_t& stack_bytes, ArmABI abi) {
+// Arguments from index `fixed` on are C varargs. Darwin passes those in
+// consecutive 8-byte stack slots, never in registers.
+std::vector<Argument> classify_arguments(const std::vector<Type>& types, std::size_t& stack_bytes, ArmABI abi,
+                                         std::size_t fixed=std::numeric_limits<std::size_t>::max()) {
     std::vector<Argument> arguments;
     unsigned integers=0, floats=0;
     stack_bytes=0;
     for (Type type:types) {
         bool fp=floating(type);
         auto& next=fp?floats:integers;
-        if (next<8) arguments.push_back({next++,false,fp,0});
+        if (abi==ArmABI::Apple && arguments.size()>=fixed) {
+            stack_bytes=(stack_bytes+7)/8*8;
+            arguments.push_back({0,true,fp,stack_bytes});
+            stack_bytes+=8;
+        } else if (next<8) arguments.push_back({next++,false,fp,0});
         else {
             // On Darwin fixed-arity stack arguments use their natural size/alignment.
             const unsigned slot=abi==ArmABI::Apple?width(type):8;
@@ -287,17 +294,34 @@ class ArmEncoder {
             save(i.result);
         } else throw std::runtime_error("unsupported ARM64 cast: "+i.text);
     }
+    // The system prototypes of fcntl and open end in "..."; see the matching
+    // declarations in IR.cpp. Returns the number of fixed arguments.
+    std::size_t fixed_arguments(const Instruction& i) const {
+        constexpr auto all=std::numeric_limits<std::size_t>::max();
+        if (abi!=ArmABI::Apple || i.op!=Op::Call) return all;
+        const auto callee=externals.find(i.text);
+        if (callee==externals.end() || !callee->second->foreign) return all;
+        const auto& e=*callee->second;
+        if (e.name=="fcntl" && e.parameters.size()==3) return 2;
+        if (e.name=="open" && e.parameters==std::vector<Type>{Type::Ptr,Type::I32,Type::I32}) return 2;
+        return all;
+    }
     void call(const Instruction& i) {
         bool indirect=i.op==Op::CallIndirect;
         std::vector<Type> types;
         for (auto it=i.args.begin()+indirect;it!=i.args.end();++it) types.push_back(type(*it));
         std::size_t stack_bytes=0;
-        auto arguments=classify_arguments(types,stack_bytes,abi);
+        const auto fixed=fixed_arguments(i);
+        auto arguments=classify_arguments(types,stack_bytes,abi,fixed);
         const auto callee=externals.find(i.text);
         for (std::size_t n=0;n<arguments.size();++n) {
             auto r=i.args[n+indirect];
             const auto& arg=arguments[n];
-            if (arg.on_stack) {
+            if (n>=fixed) {
+                // A vararg fills its whole 8-byte slot, extended like a promoted C int.
+                load(scratch,r,callee->second->signed_argument(n));
+                memory(true,scratch,sp,arg.offset,8);
+            } else if (arg.on_stack) {
                 load(scratch,r);
                 memory(true,scratch,sp,arg.offset,abi==ArmABI::Apple?width(type(r)):8);
             } else if (arg.fp) load_fp(arg.reg,r);
@@ -479,7 +503,7 @@ class ArmEncoder {
             std::vector<Type> types;
             for (auto it=i.args.begin()+(i.op==Op::CallIndirect);it!=i.args.end();++it) types.push_back(type(*it));
             std::size_t bytes=0;
-            classify_arguments(types,bytes,abi);
+            classify_arguments(types,bytes,abi,fixed_arguments(i));
             outgoing=std::max(outgoing,bytes);
         }
         std::size_t frame=outgoing+(fn.registers.size()-1)*8ull;
