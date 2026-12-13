@@ -3,16 +3,16 @@ import System.Diagnostics
 #ifdef BoltStandaloneCore
 #ifdef MacOS
 // backtrace(3) stops at frames outside the bounds libpthread reports for the thread.
-[Header("pthread.h"), Native("pthread_self")] extern "C" void* ProbeThread();
-[Header("pthread.h"), Native("pthread_get_stackaddr_np")] extern "C" void* ProbeStackTop(void* thread);
-[Header("pthread.h"), Native("pthread_get_stacksize_np")] extern "C" ulong ProbeStackSize(void* thread);
+[Header("pthread.h"), Native("pthread_self")] extern "C" ulong ProbeThread();
+[Header("pthread.h"), Native("pthread_get_stackaddr_np")] extern "C" void* ProbeStackTop(ulong thread);
+[Header("pthread.h"), Native("pthread_get_stacksize_np")] extern "C" ulong ProbeStackSize(ulong thread);
 #endif
 #endif
 static class Program {public:
 #ifdef BoltStandaloneCore
  string StackBounds(){
 #ifdef MacOS
-  int local=0;void* thread=ProbeThread();void* top=ProbeStackTop(thread);void* at=(void*)&local;
+  int local=0;ulong thread=ProbeThread();void* top=ProbeStackTop(thread);void* at=(void*)&local;
   return " stack top "+*((ulong*)&top)+" size "+ProbeStackSize(thread)+" local "+*((ulong*)&at);
 #else
   return "";
