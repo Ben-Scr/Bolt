@@ -1,56 +1,6 @@
 import System
 import System.Diagnostics
-#ifdef BoltStandaloneCore
-#ifdef MacOS
-// backtrace(3) stops at frames outside the bounds libpthread reports for the thread.
-[Header("pthread.h"), Native("pthread_self")] extern "C" ulong ProbeThread();
-[Header("pthread.h"), Native("pthread_get_stackaddr_np")] extern "C" void* ProbeStackTop(ulong thread);
-[Header("pthread.h"), Native("pthread_get_stacksize_np")] extern "C" ulong ProbeStackSize(ulong thread);
-// Stores the caller's registers (528 bytes on ARM64); x29, x30 and sp are words 29 to 31.
-[Header("libunwind.h"), Native("unw_getcontext")] extern "C" int ProbeRegisters(ulong* context);
-#endif
-#endif
 static class Program {public:
-#ifdef BoltStandaloneCore
- // Returns x29, x30 and sp of this frame, then the two words at x29.
- ulong[] FrameProbe(){
-#ifdef MacOS
-  ulong[] registers=new ulong[128];ProbeRegisters(&registers[0]);
-  ulong[] result=new ulong[5];result[0]=registers[29];result[1]=registers[30];result[2]=registers[31];
-  ulong fpBits=registers[29];void* base=*((void**)&fpBits);ulong* words=(ulong*)base;
-  result[3]=words[0];result[4]=words[1];return result;
-#else
-  return new ulong[5];
-#endif
- }
- string StackBounds(){
-#ifdef MacOS
-  int local=0;ulong thread=ProbeThread();void* top=ProbeStackTop(thread);void* at=(void*)&local;
-  string text=" stack top "+*((ulong*)&top)+" size "+ProbeStackSize(thread)+" local "+*((ulong*)&at);
-  ulong[] registers=new ulong[128];ProbeRegisters(&registers[0]);
-  text+=" x29 "+registers[29]+" x30 "+registers[30]+" sp "+registers[31];
-  ulong fpBits=registers[29];
-  if(fpBits>=*((ulong*)&top)-ProbeStackSize(thread)+32ul && fpBits+32ul<=*((ulong*)&top)){
-   void* base=*((void**)&fpBits);ulong* around=(ulong*)base;
-   text+=" words at x29-32..x29+24:";for(int w=-4;w<4;w++)text+=" "+around[w];
-  }
-  ulong[] inner=FrameProbe();
-  text+=" helper x29 "+inner[0]+" x30 "+inner[1]+" sp "+inner[2]+" record "+inner[3]+" "+inner[4];
-  text+=" frame chain";
-  ulong frame=registers[29];
-  ulong highest=*((ulong*)&top),lowest=highest-ProbeStackSize(thread);
-  for(int i=0;i<8 && frame>=lowest && frame+16ul<=highest;i++){
-   void* record=*((void**)&frame);ulong* words=(ulong*)record;
-   text+=" "+frame+"(mod16="+(frame%16ul)+",lr="+words[1]+")";
-   if(words[0]<=frame)break;
-   frame=words[0];
-  }
-  return text;
-#else
-  return "";
-#endif
- }
-#endif
  static int calls=0;
  bool SideEffect(){calls++;return false;}
  void CheckLimits(int skip, int maximum){
@@ -82,7 +32,7 @@ static class Program {public:
 #ifdef BoltStandaloneCore
   string[] full=Nested(5,0);
   string captured="";for(int i=0;i<full.Length;i++)captured+="\n  "+full[i];
-  Assert.That(full.Length>=5,"Expected native caller frames, captured "+full.Length+" (from Main: "+StackTrace.Capture(0,128).Length+")"+StackBounds()+":"+captured);
+  Assert.That(full.Length>=5,"Expected native caller frames, captured "+full.Length+" (from Main: "+StackTrace.Capture(0,128).Length+"):"+captured);
   Assert.That(Nested(5,2).Length==full.Length-2,"Stack frame skip is incorrect.");
 #endif
   CheckLimits(-1,0);CheckLimits(129,1);CheckLimits(0,-1);CheckLimits(0,129);
