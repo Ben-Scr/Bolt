@@ -322,7 +322,9 @@ if(BOLT_BUILD_TESTS)
             add_test(NAME Bolt.NativeCLI
                 COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/native_cli.py"
                 --bolt "$<TARGET_FILE:Bolt>")
-            set_tests_properties(Bolt.NativeCLI PROPERTIES TIMEOUT 180)
+            # Compiles and runs dozens of fixtures in Debug and Release; about two
+            # minutes on a fast desktop, longer on shared CI runners.
+            set_tests_properties(Bolt.NativeCLI PROPERTIES TIMEOUT 600)
             add_test(NAME Bolt.DirectCInterop
                 COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/direct_c_interop.py"
                 --bolt "$<TARGET_FILE:Bolt>" --cc "${CMAKE_CXX_COMPILER}" --ar "${CMAKE_AR}")
