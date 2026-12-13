@@ -104,6 +104,14 @@ return {exit_code}; }} }}\n'''
         invoke('run','.','--rebuild','--require-native',code=7)
         assert invoke('run','--no-compile',code=7).stdout=='debug-v2\n0\n'
         ok('a successful rebuild updates the last-build selection')
+        receipts=sorted((project/'.bolt/run').glob('*.json'));assert receipts
+        for path in receipts:path.write_bytes(b'\0'*path.stat().st_size)
+        corrupt=invoke('run','--no-compile',code=1).stderr
+        assert 'Corrupt successful-build record' in corrupt and any(p.name in corrupt for p in receipts) and "'bolt compile'" in corrupt,corrupt
+        invoke('compile','.','--require-native')
+        assert all(json.loads(p.read_bytes())['product']=='bolt-successful-aot-build-v1' for p in receipts)
+        assert invoke('run','--no-compile',code=7).stdout=='debug-v2\n0\n'
+        ok('NUL-filled receipts after a crash are rewritten by a normal compile; --no-compile names the corrupt file')
         if llvm:
             source.write_text(text('release-v1'),encoding='utf-8')
             out=invoke('run','.','--release','--require-native',code=7)

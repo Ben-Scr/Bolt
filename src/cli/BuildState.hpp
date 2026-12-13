@@ -62,7 +62,14 @@ inline Json read_receipt(const fs::path& path) {
         throw std::runtime_error("Missing or invalid successful-build record: "+bolt::path_to_utf8(path));
     std::ifstream in(path,std::ios::binary);
     std::string text((std::istreambuf_iterator<char>(in)),std::istreambuf_iterator<char>());
-    auto record=Json::parse(text);
+    // A crash mid-write can leave a truncated or zero-filled record. Name the file
+    // instead of surfacing a bare JSON error. Const access tolerates non-objects.
+    const auto record=[&]{
+        try { return Json::parse(text); }
+        catch (const std::exception& error) {
+            throw std::runtime_error("Corrupt successful-build record ("+std::string(error.what())+"): "+bolt::path_to_utf8(path));
+        }
+    }();
     if (record["product"].string()!=product) throw std::runtime_error("Unrecognized successful-build record: "+bolt::path_to_utf8(path));
     return record;
 }
@@ -77,7 +84,8 @@ inline void write_receipt(const fs::path& path,const Json& record) {
     const auto contents=record.dump();
     // A verified cache hit usually points to the same executable. The last-build
     // index can still differ if another output was selected in the meantime.
-    if (fs::exists(path) && read_receipt(path).dump()==contents) return;
+    // A corrupt, oversized or foreign record names no valid build: replace it.
+    if (fs::exists(path)) try { if (read_receipt(path).dump()==contents) return; } catch (const std::exception&) {}
     // Independent staging directories allow concurrent builds with different
     // outputs to publish their shared "last" index without colliding on .tmp.
     static std::atomic<std::uint64_t> sequence{0};
@@ -107,6 +115,11 @@ class BuildIdentity {
     std::string rebuild_hint()const {
         return " Run 'bolt run <project-or-file>"+std::string(configuration_=="Release"?" --release":"")+"' or 'bolt compile' first (0.10+ records are required).";
     }
+    // --no-compile must verify a previous build, so an unreadable record stays an error.
+    Json verified_record(const fs::path& path)const {
+        try { return read_receipt(path); }
+        catch (const std::exception& error) { throw std::runtime_error(error.what()+std::string(".")+rebuild_hint()); }
+    }
 public:
     BuildIdentity(fs::path input,fs::path root,bool release)
         :input_(canonical_path(input)),root_(canonical_path(root)),configuration_(release?"Release":"Debug"){}
@@ -126,7 +139,7 @@ public:
         const auto index=explicit_target.empty()?last_path():output_path(explicit_target);
         if (!fs::is_regular_file(index))
             throw std::runtime_error("No previous "+configuration_+" executable build is recorded for '"+path_text(input_)+"'."+rebuild_hint());
-        const auto record=read_receipt(index);
+        const auto record=verified_record(index);
         if (record["input"].string()!=path_text(input_) || record["configuration"].string()!=configuration_)
             throw std::runtime_error("The recorded executable belongs to a different project or build configuration."+rebuild_hint());
         if (record["host"].string()!=host)
@@ -145,7 +158,7 @@ public:
             throw std::runtime_error("The successful-build record does not match -o OUTPUT."+rebuild_hint());
         // A Debug build at a custom -o must not be mistaken for an older Release
         // build at the same path (even when their byte contents happen to match).
-        if (read_receipt(output_path(target)).dump()!=record.dump())
+        if (verified_record(output_path(target)).dump()!=record.dump())
             throw std::runtime_error("The previous executable was replaced by another build/configuration."+rebuild_hint());
         if (!matches_recorded_digest(target,record["hash"].string()))
             throw std::runtime_error("The previous executable changed after its successful build."+rebuild_hint());
