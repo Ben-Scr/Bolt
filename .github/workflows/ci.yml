@@ -20,6 +20,10 @@ on:
         description: Include the slow tests
         type: boolean
         default: false
+      tests:
+        description: Run only the tests matching this ctest regular expression
+        type: string
+        default: ''
 
 permissions:
   contents: read
@@ -47,6 +51,8 @@ jobs:
     env:
       # Push and pull-request runs skip the slow label; nightly and requested runs include it.
       CTEST_LABEL_ARGS: ${{ (github.event_name == 'schedule' || inputs.full) && ' ' || '-LE slow' }}
+      # A requested run can select tests by name, e.g. '^Bolt\.(NativeCLI|Systems14)$'.
+      CTEST_TESTS: ${{ inputs.tests }}
       CCACHE_DIR: ${{ github.workspace }}/.ccache
       PYTHONUTF8: '1'
     steps:
@@ -98,7 +104,7 @@ jobs:
 
       - name: Test
         shell: bash
-        run: ctest --test-dir build/ci -C Release $CTEST_LABEL_ARGS -j 4 --timeout 900 --output-on-failure
+        run: ctest --test-dir build/ci -C Release $CTEST_LABEL_ARGS ${CTEST_TESTS:+-R "$CTEST_TESTS"} -j 4 --timeout 900 --output-on-failure
 
       - name: Upload test logs
         if: failure()

@@ -8,7 +8,18 @@ def main():
  if args.timeout<=0:p.error('--timeout must be positive')
  bolt=args.bolt.resolve();groups=0
  def call(cmd,cwd,expected=0):
-  r=subprocess.run(list(map(str,cmd)),cwd=cwd,text=True,encoding='utf-8',errors='replace',stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=args.timeout)
+  cmd=list(map(str,cmd))
+  with subprocess.Popen(cmd,cwd=cwd,text=True,encoding='utf-8',errors='replace',stdout=subprocess.PIPE,stderr=subprocess.PIPE) as child:
+   try:out,err=child.communicate(timeout=args.timeout)
+   except subprocess.TimeoutExpired:
+    # Show where a hung program waits. macOS ships sample(1), which prints every thread's stack.
+    stacks=''
+    if sys.platform=='darwin':
+     try:stacks=subprocess.run(['sample',str(child.pid),'2'],capture_output=True,text=True,errors='replace',timeout=60).stdout
+     except (OSError,subprocess.TimeoutExpired) as error:stacks=f'sample failed: {error}'
+    child.kill();out,err=child.communicate()
+    raise AssertionError(f'{cmd}\ntimed out after {args.timeout} seconds\n{out}\n{err}\n{stacks}') from None
+  r=subprocess.CompletedProcess(cmd,child.returncode,out,err)
   if r.returncode!=expected:raise AssertionError(f'{cmd}\nexit {r.returncode} expected {expected}\n{r.stdout}\n{r.stderr}')
   return r
  with tempfile.TemporaryDirectory(prefix='bolt-system14-') as tmp:

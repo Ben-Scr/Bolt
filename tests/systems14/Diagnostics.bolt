@@ -31,7 +31,8 @@ static class Program {public:
   Assert.That(StackTrace.Capture(128,1).Length<=1);
 #ifdef BoltStandaloneCore
   string[] full=Nested(5,0);
-  Assert.That(full.Length>=5,"Expected native caller frames.");
+  string captured="";for(int i=0;i<full.Length;i++)captured+="\n  "+full[i];
+  Assert.That(full.Length>=5,"Expected native caller frames, captured "+full.Length+":"+captured);
   Assert.That(Nested(5,2).Length==full.Length-2,"Stack frame skip is incorrect.");
 #endif
   CheckLimits(-1,0);CheckLimits(129,1);CheckLimits(0,-1);CheckLimits(0,129);
