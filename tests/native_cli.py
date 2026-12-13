@@ -73,6 +73,70 @@ def prepare_directory_entries(work):
     os.mkfifo(tree/'pipe')
 
 
+CORE = 'Bolt.Runtime.StandaloneCore::'
+# Calls that the call graph cannot rule out but that never run while an error
+# is reported. A thrown exception is copied into a heap record, so its message
+# and stack text never live in an arena. DisposeError drops a record that could
+# not be completed, which owns only strings.
+GUARDED_ERROR_CALLS = {
+    (CORE+'Storage', 'Bolt.Runtime.NativeArena::Reserve'),
+    (CORE+'DisposeError', CORE+'br_drop'),
+}
+
+
+def check_error_reporting_isolation(ir_text):
+    """Fail if building an error or recording a frame can reach a function that
+    records frames itself. Such a function sees the pending error on entry,
+    unwinds and calls br_frame again; the JIT also meters it, so an exhausted
+    budget fails again inside the report. Either way the stack overflows."""
+    graph, current = {}, None
+    for line in ir_text.splitlines():
+        if line.startswith('define '):
+            current = line.split('@', 1)[1].split('(', 1)[0].strip('"')
+            graph[current] = set()
+        elif line.startswith('}'):
+            current = None
+        elif current and 'call ' in line:
+            callee = line.split('call ', 1)[1].split('(', 1)[0]
+            if '@' in callee:
+                graph[current].add(callee.split('@', 1)[1].strip('"'))
+
+    def name(symbol):
+        text = symbol.removeprefix('b_')
+        decoded, i = [], 0
+        while i < len(text):
+            if text[i] == '_' and len(text) >= i+3 and all(c in '0123456789abcdef' for c in text[i+1:i+3]):
+                decoded.append(chr(int(text[i+1:i+3], 16)))
+                i += 3
+            else:
+                decoded.append(text[i])
+                i += 1
+        return ''.join(decoded).split('(', 1)[0]
+
+    names = {symbol: name(symbol) for symbol in graph}
+    entries = {CORE+'br_frame', CORE+'Error', CORE+'CheckedFailure', CORE+'CheckedFailureBytes'}
+    roots = [s for s in graph if names[s] in entries]
+    assert {names[s] for s in roots} == entries, sorted(names[s] for s in roots)
+    frame = next(s for s in roots if names[s] == CORE+'br_frame')
+    parent = {root: None for root in roots}
+    pending = list(roots)
+    while pending:
+        caller = pending.pop()
+        for callee in graph[caller]:
+            if callee in graph and callee not in parent and (names[caller], names[callee]) not in GUARDED_ERROR_CALLS:
+                parent[callee] = caller
+                pending.append(callee)
+    paths = []
+    for symbol in parent:
+        if symbol != frame and frame in graph[symbol]:
+            path, step = [], symbol
+            while step is not None:
+                path.append(names[step].removeprefix('Bolt.Runtime.'))
+                step = parent[step]
+            paths.append(' -> '.join(reversed(path)))
+    assert not paths, 'error reporting reaches functions that record frames:\n' + '\n'.join(sorted(paths))
+
+
 def main():
     p=argparse.ArgumentParser(description=__doc__);p.add_argument('--bolt',type=Path,required=True);a=p.parse_args();bolt=a.bolt.resolve();count=0
     def passed(name):
@@ -113,6 +177,12 @@ def main():
         r=run('compile',closed,'--backend',backend,'--no-runtime','--object-only','--runtime-dir',tmp/'absent','-o',obj)
         assert r.returncode==0 and obj.stat().st_size>64,r.stdout+r.stderr
         passed('object-only code generation does not require the runtime shared library or linker')
+        failing=tmp/'FailingIndex.bolt'
+        failing.write_text('static class Program{public:void Main(){int[] a=[1];Print(a[5]);}}')
+        r=run('emit-ir',failing,'--no-runtime','-o',ir)
+        assert r.returncode==0,r.stderr
+        check_error_reporting_isolation(ir.read_text(encoding='utf-8'))
+        passed('runtime-free error reporting never re-enters code that records frames')
         for engine,available in [('fast',fast), ('llvm',llvm)]:
             if available:
                 r=run('exec','Print("Grüße 😀");','--no-runtime','--jit','--backend',engine)
