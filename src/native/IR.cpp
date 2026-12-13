@@ -539,6 +539,9 @@ done:
         if(release && f.cold) o<<" noinline cold";
         else if(release && f.no_inline) o<<" noinline";
         if(captures_stack) o<<" uwtable";
+        // Apple's ABIs require a frame record in every non-leaf function, as
+        // Clang emits by default. backtrace(3) walks those records.
+        if(darwin) o<<" \"frame-pointer\"=\"non-leaf\"";
         if(windows_freestanding){
             o<<" \"no-builtins\"";
             if(windows_x64_probe)o<<" \"probe-stack\"=\"bolt_stack_probe\"";

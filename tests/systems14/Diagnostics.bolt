@@ -12,6 +12,17 @@ import System.Diagnostics
 #endif
 static class Program {public:
 #ifdef BoltStandaloneCore
+ // Returns x29, x30 and sp of this frame, then the two words at x29.
+ ulong[] FrameProbe(){
+#ifdef MacOS
+  ulong[] registers=new ulong[128];ProbeRegisters(&registers[0]);
+  ulong[] result=new ulong[5];result[0]=registers[29];result[1]=registers[30];result[2]=registers[31];
+  ulong fpBits=registers[29];void* base=*((void**)&fpBits);ulong* words=(ulong*)base;
+  result[3]=words[0];result[4]=words[1];return result;
+#else
+  return new ulong[5];
+#endif
+ }
  string StackBounds(){
 #ifdef MacOS
   int local=0;ulong thread=ProbeThread();void* top=ProbeStackTop(thread);void* at=(void*)&local;
@@ -23,6 +34,8 @@ static class Program {public:
    void* base=*((void**)&fpBits);ulong* around=(ulong*)base;
    text+=" words at x29-32..x29+24:";for(int w=-4;w<4;w++)text+=" "+around[w];
   }
+  ulong[] inner=FrameProbe();
+  text+=" helper x29 "+inner[0]+" x30 "+inner[1]+" sp "+inner[2]+" record "+inner[3]+" "+inner[4];
   text+=" frame chain";
   ulong frame=registers[29];
   ulong highest=*((ulong*)&top),lowest=highest-ProbeStackSize(thread);
